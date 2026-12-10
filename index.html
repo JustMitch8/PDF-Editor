@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lossless PDF Layout Editor</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:13px system-ui,sans-serif;background:#2b2d31;color:#ddd;display:flex;flex-direction:column;height:100vh}
+header{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:6px 10px;background:#1e1f22}
+button,.b,select,input,textarea{font:inherit;background:#3a3d44;color:#eee;border:1px solid #555;border-radius:4px;padding:3px 7px}
+button,.b{cursor:pointer}button:hover,.b:hover{background:#4a4e57}input[type=number]{width:64px}input[type=color]{padding:0;width:34px;height:24px}
+main{flex:1;display:flex;min-height:0}#side{width:130px;padding:8px;overflow:auto;background:#232428}#side div{padding:5px;margin:2px 0;border-radius:4px;cursor:pointer}#side .on{background:#4a6fd8}
+#stage{flex:1;overflow:auto;padding:30px;background:#55585f}#panel{width:250px;padding:8px;overflow:auto;background:#232428}
+#pg{position:relative;background:#fff;margin:0 auto;box-shadow:0 2px 12px #000}.o{position:absolute;cursor:move;user-select:none;touch-action:none}.o img{width:100%;height:100%;display:block;pointer-events:none}
+.tx{width:100%;height:100%;overflow:hidden;white-space:pre-wrap;word-break:break-word;pointer-events:none}.s{outline:1px solid #4a8cff}
+.h{position:absolute;width:12px;height:12px;background:#4a8cff;border:1px solid #fff;border-radius:50%}.h[data-h=br]{right:-7px;bottom:-7px;cursor:nwse-resize}.h[data-h=rt]{left:calc(50% - 6px);top:-26px;cursor:grab}
+.bl{position:absolute;inset:0;pointer-events:none;z-index:9998}.tr{position:absolute;pointer-events:none;z-index:9999;border:1px dashed #e22}
+#panel label{display:flex;justify-content:space-between;align-items:center;margin:3px 0}#panel h4{margin:10px 0 4px;color:#9ab}#msg{padding:4px 10px;background:#1e1f22;font-size:12px;min-height:24px;white-space:pre-wrap}
+.ly{padding:3px 5px;cursor:pointer;border-radius:3px}.ly.on{background:#4a6fd8}.m{color:#999;text-align:center;margin-top:80px}
+</style></head><body>
+<header>
+<label class=b>Open PDF<input type=file id=fpdf accept=".pdf,application/pdf" hidden></label>
+<span>Size <input type=number id=pw value=210 onchange=cfg()> × <input type=number id=ph value=297 onchange=cfg()>
+<select id=un onchange=unit()><option>mm<option>in<option>pt</select></span>
+<span>Bleed <input type=number id=bl value=3 step=.5 onchange=cfg()></span>
+<label><input type=checkbox id=inc onchange=cfg()> size includes bleed</label>
+<button onclick=addPage()>+ Blank page</button><button onclick=addText()>+ Text</button>
+<label class=b>+ Image<input type=file id=fimg accept="image/*" hidden></label>
+<span>Zoom <input type=range id=zm min=10 max=300 value=50 oninput="S.z=this.value/100;render()"></span>
+<button onclick=exp() style="background:#2f8f4e"><b>Export lossless PDF</b></button>
+</header>
+<div id=msg>Open a PDF (or add a blank page) to begin. Final page = trim size (+ bleed if "includes bleed" is unticked). Red tint = bleed zone, dashed = trim line.</div>
+<main><div id=side></div><div id=stage><p class=m>No pages yet</p></div><div id=panel></div></main>
+<script>
+const $=id=>document.getElementById(id),P=PDFLib,UF={mm:72/25.4,in:72,pt:1};
+const S={pages:[],cur:0,sel:null,z:.5,prev:{},imgs:{},uid:1,u:'mm'},f=()=>UF[S.u];
+const FAM={Helvetica:"Helvetica,Arial,sans-serif",TimesRoman:"'Times New Roman',serif",Courier:"'Courier New',monospace"};
+const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])),msg=t=>$('msg').textContent=t;
+function geo(){const u=f(),b=+$('bl').value*u;let W=+$('pw').value*u,H=+$('ph').value*u;if(!$('inc').checked){W+=2*b;H+=2*b}return{W,H,b}}
+function unit(){const n=$('un').value,k=UF[S.u]/UF[n];['pw','ph','bl'].forEach(i=>$(i).value=+(($(i).value*k).toFixed(3)));S.u=n;cfg()}
+function cfg(){render();panel()}
+const cur=()=>S.pages[S.cur],selo=()=>cur()?.objs.find(o=>o.id==S.sel);
+function fitZoom(){const g=geo();S.z=Math.min(2,Math.max(.1,($('stage').clientWidth-70)/g.W));$('zm').value=S.z*100}
+function render(){
+ const st=$('stage'),pg=cur(),g=geo(),z=S.z;
+ $('side').innerHTML=S.pages.map((p,i)=>`<div class="${i==S.cur?'on':''}" onclick="S.cur=${i};S.sel=null;render();panel()">Page ${i+1}</div>`).join('')+(S.pages.length?`<button onclick=mv(-1)>↑</button><button onclick=mv(1)>↓</button><button onclick=delPage()>✕</button>`:'');
+ if(!pg){st.innerHTML='<p class=m>No pages yet</p>';return}
+ let h=`<div id=pg style="width:${g.W*z}px;height:${g.H*z}px">`;
+ pg.objs.forEach((o,i)=>{let c;
+  if(o.kind=='text')c=`<div class=tx style="font:${o.it?'italic ':''}${o.bd?'bold ':''}${o.size*z}px/1.2 ${FAM[o.fam]};color:${o.col};text-align:${o.al}">${esc(o.text)}</div>`;
+  else c=`<img src="${o.kind=='pdf'?S.prev[o.src]||'':S.imgs[o.src].url}">`;
+  const s=o.id==S.sel;
+  h+=`<div class="o${s?' s':''}" data-id=${o.id} style="left:${o.x*z}px;top:${o.y*z}px;width:${o.w*z}px;height:${o.h*z}px;transform:rotate(${o.rot}deg);z-index:${i}">${c}${s?'<i class=h data-h=br></i><i class=h data-h=rt></i>':''}</div>`});
+ h+=`<div class=bl style="border:${g.b*z}px solid rgba(255,0,0,.12)"></div><div class=tr style="left:${g.b*z}px;top:${g.b*z}px;right:${g.b*z}px;bottom:${g.b*z}px"></div></div>`;
+ st.innerHTML=h}
+function panel(){
+ const o=selo(),p=$('panel'),u=f();let h='<h4>Layers (top first)</h4>';
+ if(cur())h+=[...cur().objs].reverse().map(x=>`<div class="ly${x.id==S.sel?' on':''}" onclick="S.sel=${x.id};render();panel()">${x.kind=='text'?'T: '+esc(x.text.slice(0,18)):x.kind=='pdf'?'PDF page '+(x.src+1):'Image'}</div>`).join('');
+ if(o){const n=(k,l,v)=>`<label>${l}<input type=number step=any value="${v}" onchange="setv('${k}',this.value)"></label>`;
+  h+='<h4>Position & size</h4>'+n('x','X',(o.x/u).toFixed(2))+n('y','Y',(o.y/u).toFixed(2))+n('w','W',(o.w/u).toFixed(2))+n('h','H',(o.h/u).toFixed(2))+n('rot','Rotate°',o.rot)
+  +`<label>Lock aspect<input type=checkbox ${o.lock?'checked':''} onchange="selo().lock=this.checked"></label><button onclick="o90(-90)">⟲ 90°</button> <button onclick="o90(90)">⟳ 90°</button>`;
+  if(o.kind=='pdf')h+=`<h4>Fit original page</h4><button onclick="fit('bleed')">Fill bleed box</button> <button onclick="fit('trim')">Fit trim</button><label>Margin<input type=number id=mg value=10 step=any></label><button onclick="fit('m')">Fit trim minus margin</button>`;
+  if(o.kind=='text'){const sl=(k,a)=>`<select onchange="setv('${k}',this.value)">${a.map(v=>`<option ${o[k]==v?'selected':''}>${v}`).join('')}</select>`;
+   h+=`<h4>Text</h4><textarea rows=4 style="width:100%" oninput="selo().text=this.value;render()">${esc(o.text)}</textarea><label>Font${sl('fam',Object.keys(FAM))}</label><label>Size pt<input type=number value=${o.size} onchange="setv('size',this.value)"></label><label>Colour<input type=color value="${o.col}" oninput="setv('col',this.value)"></label><label>Align${sl('al',['left','center','right'])}</label><label>Bold<input type=checkbox ${o.bd?'checked':''} onchange="selo().bd=this.checked;render()"></label><label>Italic<input type=checkbox ${o.it?'checked':''} onchange="selo().it=this.checked;render()"></label>`}
+  h+=`<h4>Layer</h4><button onclick="zo('f')">Front</button><button onclick="zo('u')">Forward</button><button onclick="zo('d')">Back 1</button><button onclick="zo('b')">Back</button><br><button onclick="del()" style="margin-top:6px">Delete object</button>`}
+ p.innerHTML=h}
+function setv(k,v){const o=selo(),u=f();if(['x','y','w','h'].includes(k)){v=+v*u;if(k=='w'&&o.lock)o.h=o.h*v/o.w;if(k=='h'&&o.lock)o.w=o.w*v/o.h}else if(['rot','size'].includes(k))v=+v;o[k]=v;render();panel()}
+function o90(d){const o=selo();o.rot=((o.rot+d)%360+360)%360;render();panel()}
+function zo(m){const a=cur().objs,i=a.findIndex(o=>o.id==S.sel),[o]=a.splice(i,1),j=m=='f'?a.length:m=='b'?0:m=='u'?Math.min(a.length,i+1):Math.max(0,i-1);a.splice(j,0,o);render();panel()}
+function del(){const a=cur().objs;a.splice(a.findIndex(o=>o.id==S.sel),1);S.sel=null;render();panel()}
+function mv(d){const j=S.cur+d;if(j<0||j>=S.pages.length)return;[S.pages[S.cur],S.pages[j]]=[S.pages[j],S.pages[S.cur]];S.cur=j;render()}
+function delPage(){S.pages.splice(S.cur,1);S.cur=Math.max(0,S.cur-1);S.sel=null;render();panel()}
+function addPage(){S.pages.push({objs:[]});S.cur=S.pages.length-1;S.sel=null;fitZoom();render();panel()}
+function addText(){if(!cur())addPage();const g=geo(),o={id:S.uid++,kind:'text',text:'Text',fam:'Helvetica',size:24,col:'#000000',bd:0,it:0,al:'left',x:g.b+20,y:g.b+20,w:220,h:50,rot:0,lock:false};cur().objs.push(o);S.sel=o.id;render();panel()}
+function fitObj(o,bx,by,bw,bh){const q=Math.round(o.rot/90)%2!=0,w=q?o.h:o.w,h=q?o.w:o.h,s=Math.min(bw/w,bh/h);o.w*=s;o.h*=s;o.x=bx+bw/2-o.w/2;o.y=by+bh/2-o.h/2}
+function fit(m){const o=selo(),g=geo(),mg=m=='m'?+$('mg').value*f():0;
+ if(m=='bleed')fitObj(o,0,0,g.W,g.H);else fitObj(o,g.b+mg,g.b+mg,g.W-2*g.b-2*mg,g.H-2*g.b-2*mg);render();panel()}
+$('fimg').onchange=async e=>{const fl=e.target.files[0];e.target.value='';if(!fl)return;if(!cur())addPage();
+ let bytes=new Uint8Array(await fl.arrayBuffer()),t=fl.type=='image/jpeg'?'jpg':fl.type=='image/png'?'png':null,url=URL.createObjectURL(new Blob([bytes],{type:fl.type}));
+ const im=new Image();im.src=url;await im.decode();
+ if(!t){const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);
+  bytes=new Uint8Array(await (await new Promise(r=>c.toBlob(r,'image/png'))).arrayBuffer());t='png';url=URL.createObjectURL(new Blob([bytes],{type:'image/png'}))}
+ const id=S.uid++,g=geo();S.imgs[id]={bytes,t,url};const w=(g.W-2*g.b)/2;
+ const o={id,kind:'img',src:id,x:g.b+20,y:g.b+20,w,h:w*im.naturalHeight/im.naturalWidth,rot:0,lock:true};cur().objs.push(o);S.sel=id;render();panel()};
+// ---- interaction
+let D=null;
+$('stage').onpointerdown=e=>{const hd=e.target.closest('.h'),od=e.target.closest('.o');if(!od){S.sel=null;render();panel();return}
+ const o=cur().objs.find(x=>x.id==od.dataset.id);S.sel=o.id;D={m:hd?hd.dataset.h:'mv',o,o0:{...o},sx:e.clientX,sy:e.clientY};render();panel()};
+addEventListener('pointermove',e=>{if(!D)return;const{o,o0}=D,z=S.z,dx=(e.clientX-D.sx)/z,dy=(e.clientY-D.sy)/z,R=(a,b,r)=>[a*Math.cos(r)-b*Math.sin(r),a*Math.sin(r)+b*Math.cos(r)];
+ if(D.m=='mv'){o.x=o0.x+dx;o.y=o0.y+dy}
+ else if(D.m=='br'){const r=o0.rot*Math.PI/180,[lx,ly]=R(dx,dy,-r);const w=Math.max(5,o0.w+lx),h=o.lock?w*o0.h/o0.w:Math.max(5,o0.h+ly);
+  const c0=[o0.x+o0.w/2,o0.y+o0.h/2],a=R(-o0.w/2,-o0.h/2,r),b=R(-w/2,-h/2,r);o.w=w;o.h=h;o.x=c0[0]+a[0]-b[0]-w/2;o.y=c0[1]+a[1]-b[1]-h/2}
+ else{const rc=$('pg').getBoundingClientRect(),cx=rc.left+(o.x+o.w/2)*z,cy=rc.top+(o.y+o.h/2)*z;let a=Math.atan2(e.clientX-cx,-(e.clientY-cy))*180/Math.PI;if(e.shiftKey)a=Math.round(a/15)*15;o.rot=Math.round(((a%360)+360)%360*100)/100}
+ render()});
+addEventListener('pointerup',()=>{if(D){D=null;panel()}});
+// ---- load
+(async()=>{try{const t=await(await fetch('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js')).text();pdfjsLib.GlobalWorkerOptions.workerSrc=URL.createObjectURL(new Blob([t],{type:'text/javascript'}))}catch(e){}})();
+$('fpdf').onchange=async e=>{const fl=e.target.files[0];if(!fl)return;try{msg('Reading PDF…');
+ S.doc=await P.PDFDocument.load(new Uint8Array(await fl.arrayBuffer()),{updateMetadata:false,ignoreEncryption:true});
+ S.js=await pdfjsLib.getDocument({data:new Uint8Array(await fl.arrayBuffer())}).promise;S.prev={};S.pages=[];S.cur=0;S.sel=null;fitZoom();
+ const n=S.doc.getPageCount();
+ for(let i=0;i<n;i++){const pg=S.doc.getPage(i),c=pg.getCropBox(),r=((pg.getRotation().angle%360)+360)%360,o={id:S.uid++,kind:'pdf',src:i,x:0,y:0,w:c.width,h:c.height,rot:r,lock:true};fitObj(o,geo().b,geo().b,geo().W-2*geo().b,geo().H-2*geo().b);S.pages.push({objs:[o]})}
+ render();panel();msg(`Loaded ${n} page(s). Rendering previews (preview only; export uses the original data)…`);
+ for(let i=0;i<n;i++){const pg=await S.js.getPage(i+1),vp0=pg.getViewport({scale:1,rotation:0}),sc=Math.min(2,2200/Math.max(vp0.width,vp0.height)),vp=pg.getViewport({scale:sc,rotation:0}),c=document.createElement('canvas');
+  c.width=vp.width;c.height=vp.height;await pg.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;S.prev[i]=URL.createObjectURL(await new Promise(r=>c.toBlob(r)));render()}
+ msg('Ready.')}catch(err){msg('Failed to load PDF: '+err.message)}};
+// ---- export
+async function imgHashes(doc){const m=new Map;for(const[,ob]of doc.context.enumerateIndirectObjects()){
+ if(ob instanceof P.PDFRawStream&&ob.dict.get(P.PDFName.of('Subtype'))===P.PDFName.of('Image')){
+  const d=new Uint8Array(await crypto.subtle.digest('SHA-256',ob.contents)),k=ob.dict.get(P.PDFName.of('Filter'))+':'+[...d].map(b=>b.toString(16).padStart(2,'0')).join('');
+  m.set(k,{n:(m.get(k)?.n||0)+1,len:ob.contents.length})}}return m}
+async function exp(){if(!S.pages.length)return msg('Nothing to export.');try{
+ msg('Building PDF… (large files can take a while)');const g=geo(),out=await P.PDFDocument.create(),emb={},ft={},ie={};
+ const used=[...new Set(S.pages.flatMap(p=>p.objs.filter(o=>o.kind=='pdf').map(o=>o.src)))];
+ if(used.length){const pgs=used.map(i=>S.doc.getPage(i)),bb=pgs.map(p=>{const c=p.getCropBox();return{left:c.x,bottom:c.y,right:c.x+c.width,top:c.y+c.height}});
+  (await out.embedPages(pgs,bb)).forEach((e,k)=>emb[used[k]]=e)}
+ const L=(o,lx,ly)=>{const r=o.rot*Math.PI/180,dx=lx-o.w/2,dy=ly-o.h/2;return{x:o.x+o.w/2+dx*Math.cos(r)-dy*Math.sin(r),y:g.H-(o.y+o.h/2+dx*Math.sin(r)+dy*Math.cos(r))}};
+ for(const pg of S.pages){const p=out.addPage([g.W,g.H]);p.setTrimBox(g.b,g.b,g.W-2*g.b,g.H-2*g.b);p.setBleedBox(0,0,g.W,g.H);
+  for(const o of pg.objs){const a=L(o,0,o.h),rot=P.degrees(-o.rot);
+   if(o.kind=='pdf')p.drawPage(emb[o.src],{x:a.x,y:a.y,width:o.w,height:o.h,rotate:rot});
+   else if(o.kind=='img'){const im=S.imgs[o.src];ie[o.src]??=im.t=='jpg'?await out.embedJpg(im.bytes):await out.embedPng(im.bytes);p.drawImage(ie[o.src],{x:a.x,y:a.y,width:o.w,height:o.h,rotate:rot})}
+   else{const sfx=o.fam=='TimesRoman'?(o.bd&&o.it?'BoldItalic':o.bd?'Bold':o.it?'Italic':''):(o.bd&&o.it?'BoldOblique':o.bd?'Bold':o.it?'Oblique':''),k=o.fam+sfx;
+    const font=ft[k]??=await out.embedFont(P.StandardFonts[k]),cl=o.col.match(/\w\w/g).map(h=>parseInt(h,16)/255),ok=s=>[...s].filter(ch=>{try{font.encodeText(ch);return true}catch{return false}}).join(''),lh=o.size*1.2,lines=[];
+    for(const raw of o.text.split('\n')){let ln='';for(const w of ok(raw).split(' ')){const t=ln?ln+' '+w:w;if(ln&&font.widthOfTextAtSize(t,o.size)>o.w){lines.push(ln);ln=w}else ln=t}lines.push(ln)}
+    lines.forEach((ln,i)=>{const lw=font.widthOfTextAtSize(ln,o.size),lx=o.al=='center'?(o.w-lw)/2:o.al=='right'?o.w-lw:0,q=L(o,lx,i*lh+o.size*.86);
+     p.drawText(ln,{x:q.x,y:q.y,size:o.size,font,color:P.rgb(...cl),rotate:rot})})}}}
+ const bytes=await out.save({useObjectStreams:false}),a=document.createElement('a');a.href=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));a.download='output.pdf';a.click();
+ msg(`Saved output.pdf (${(bytes.length/1048576).toFixed(1)} MB). Verifying image data against the original…`);
+ if(S.doc){const A=await imgHashes(S.doc),B=await imgHashes(await P.PDFDocument.load(bytes,{updateMetadata:false})),keys=[...A.keys()];
+  const ok=keys.filter(k=>B.has(k)),mb=x=>(x/1048576).toFixed(1);
+  msg(`Saved output.pdf (${(bytes.length/1048576).toFixed(1)} MB). LOSSLESS CHECK: ${ok.length}/${keys.length} distinct original image streams are byte-identical (SHA-256, same compression) in the output; original image data ${mb(keys.reduce((s,k)=>s+A.get(k).len,0))} MB, matched ${mb(ok.reduce((s,k)=>s+A.get(k).len,0))} MB.`+(ok.length<keys.length?'\nMissing images normally belong to pages you deleted; otherwise treat the output as suspect.':'')+(S.doc?'':''))}
+ }catch(err){msg('Export failed: '+err.message)}}
+$('un').value='mm';
+</script></body></html>
